@@ -1,3 +1,5 @@
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/qarimohammadanas2-bit/voice-clone-video/blob/main/voice_clone_colab.ipynb)
+
 # Voice Clone Video
 
 Clone a voice from a short sample and make a voice-over from any script.
