@@ -31,4 +31,4 @@ app = gr.Interface(
     description="Use only your own voice or a voice you have permission to use.",
 )
 
-app.launch()
+app.launch(share=True)
