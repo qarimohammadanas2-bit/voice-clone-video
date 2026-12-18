@@ -1,5 +1,6 @@
 import glob
 import os
+import re
 import shutil
 import subprocess
 import gradio as gr
@@ -15,18 +16,51 @@ tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
 SADTALKER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SadTalker")
 
 
-def check_face(photo):
-    """Stop with a clear message if no face is found in the photo."""
-    import cv2  # imported here so the app still starts without OpenCV
+def fix_photo(photo):
+    """Rotate the photo the right way up (phone photos are often sideways).
 
-    img = cv2.imread(photo)
-    if img is None:
+    Saves a corrected copy and returns its path. SadTalker then always
+    sees an upright face.
+    """
+    from PIL import Image, ImageOps  # Pillow comes with Gradio
+
+    try:
+        img = Image.open(photo)
+        img = ImageOps.exif_transpose(img)  # apply the camera rotation tag
+        img = img.convert("RGB")
+    except Exception:
         raise gr.Error("Could not read that photo. Please upload a JPG or PNG photo.")
-    gray = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
-    faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+    fixed = os.path.abspath("corrected_photo.jpg")
+    img.save(fixed, quality=95)
+    return fixed
+
+
+def check_face(photo):
+    """Stop with a clear message if no face is found in the photo.
+
+    Some OpenCV builds (opencv-python-headless on Colab) have no
+    CascadeClassifier. In that case we simply skip this early check and
+    let SadTalker try - if it finds no face, its error is shown instead.
+    """
+    try:
+        import cv2
+        if not hasattr(cv2, "CascadeClassifier"):
+            return  # this OpenCV cannot check faces; SadTalker will decide
+        img = cv2.imread(photo)
+        if img is None:
+            raise gr.Error("Could not read that photo. Please upload a JPG or PNG photo.")
+        gray = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        cascade_file = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        if not os.path.isfile(cascade_file):
+            return  # detector file missing; let SadTalker decide
+        cascade = cv2.CascadeClassifier(cascade_file)
+        if cascade.empty():
+            return
+        faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+    except gr.Error:
+        raise
+    except Exception:
+        return  # any OpenCV problem: skip the check, SadTalker will decide
     if len(faces) == 0:
         raise gr.Error(
             "No face found in this photo. Please upload a clear, front-facing "
@@ -41,6 +75,7 @@ def make_talking_video(photo, voice_over):
             "Talking-photo model (SadTalker) is not installed. "
             "Please run the Colab notebook cells first."
         )
+    photo = fix_photo(photo)  # upright photo for SadTalker
     check_face(photo)
 
     result_dir = os.path.abspath("sadtalker_results")
@@ -58,9 +93,83 @@ def make_talking_video(photo, voice_over):
                     key=os.path.getmtime)
     if run.returncode != 0 or not videos:
         tail = (run.stdout + run.stderr).strip().splitlines()[-5:]
-        raise gr.Error("Talking video failed. Last lines: " + " | ".join(tail))
+        raise gr.Error(
+            "Talking video failed - maybe no clear face was found in the photo. "
+            "Please upload a clear, front-facing photo of one face, in good light. "
+            "Last lines: " + " | ".join(tail)
+        )
     shutil.copy(videos[-1], "output.mp4")
     return "output.mp4"
+
+
+def split_script(script, limit=150):
+    """Split a long script into small pieces (XTTS cuts long Hindi text).
+
+    Splits at sentence ends first, then at words if a piece is still long.
+    """
+    sentences = re.split(r"(?<=[.!?।\n])\s+", script.strip())
+    chunks, current = [], ""
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        while len(sentence) > limit:  # one very long sentence: split at words
+            cut = sentence.rfind(" ", 0, limit)
+            if cut <= 0:
+                cut = limit
+            piece, sentence = sentence[:cut].strip(), sentence[cut:].strip()
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(piece)
+        if len(current) + len(sentence) + 1 <= limit:
+            current = (current + " " + sentence).strip()
+        else:
+            if current:
+                chunks.append(current)
+            current = sentence
+    if current:
+        chunks.append(current)
+    return chunks or [script.strip()]
+
+
+def make_voice_over(voice_file, script, language, speed):
+    """Make output.wav. Long Hindi scripts are made piece by piece, then joined."""
+    out = "output.wav"
+    settings = dict(
+        speaker_wav=voice_file,
+        language=language,
+        speed=speed,
+        temperature=0.7,
+        top_k=50,
+        top_p=0.85,
+        repetition_penalty=5.0,
+        split_sentences=True,
+    )
+    chunks = split_script(script) if language == "hi" and len(script) > 150 else [script]
+    if len(chunks) == 1:
+        tts.tts_to_file(text=chunks[0], file_path=out, **settings)
+        return out
+
+    # One wav per piece, then join them with ffmpeg (no re-encoding needed,
+    # but re-encode to be safe if the pieces differ).
+    pieces = []
+    for i, chunk in enumerate(chunks):
+        piece = f"chunk_{i}.wav"
+        tts.tts_to_file(text=chunk, file_path=piece, **settings)
+        pieces.append(piece)
+    with open("chunks.txt", "w") as f:
+        for piece in pieces:
+            f.write(f"file '{os.path.abspath(piece)}'\n")
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "chunks.txt",
+         "-c:a", "pcm_s16le", out],
+        check=True, capture_output=True, text=True,
+    )
+    for piece in pieces:
+        os.remove(piece)
+    os.remove("chunks.txt")
+    return out
 
 
 def clone_voice(voice_file, script, language, speed, image, consent):
@@ -71,19 +180,7 @@ def clone_voice(voice_file, script, language, speed, image, consent):
         raise gr.Error("Please give a voice sample and a script.")
 
     # Make the voice-over in the cloned voice
-    out = "output.wav"
-    tts.tts_to_file(
-        text=script,
-        speaker_wav=voice_file,
-        language=language,
-        file_path=out,
-        speed=speed,
-        temperature=0.7,
-        top_k=50,
-        top_p=0.85,
-        repetition_penalty=5.0,
-        split_sentences=True,
-    )
+    out = make_voice_over(voice_file, script, language, speed)
     # If a face photo is given, make a talking-photo MP4 (lips + head move).
     # This can take a few minutes on a free Colab GPU - please wait.
     video = make_talking_video(image, out) if image else None
