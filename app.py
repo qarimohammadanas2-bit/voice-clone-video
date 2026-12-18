@@ -119,19 +119,45 @@ def make_talking_video(photo, voice_over):
     check_face(photo)
 
     result_dir = os.path.abspath("sadtalker_results")
-    shutil.rmtree(result_dir, ignore_errors=True)  # start clean every time
-    cmd = [
-        "python", "inference.py",
-        "--driven_audio", os.path.abspath(voice_over),
-        "--source_image", os.path.abspath(photo),
-        "--result_dir", result_dir,
-        "--size", "256",          # 256 is fastest and most reliable on free Colab GPU
-        "--preprocess", "crop",   # crop to the face, so the head can move naturally
+
+    # Settings for a natural, HeyGen-like presenter video:
+    # - size 512: sharper face than 256 (slower, still OK on free T4 GPU)
+    # - preprocess full: keep the whole photo (body + background) and paste
+    #   the talking face back, instead of a square face-only crop
+    # - still: keep the head mostly steady like a real presenter; lips,
+    #   expressions and blinks still move (wild head motion looks fake)
+    # - expression_scale 1.1: a little more expression than default 1.0,
+    #   but not exaggerated
+    # - pose_style 45: a gentle, natural head-motion pattern
+    # - enhancer gfpgan: cleans up the face so it looks less blurry/AI
+    # If the best settings fail (for example gfpgan is not installed),
+    # we automatically retry with simpler settings, so the user still
+    # gets a video instead of an error.
+    attempts = [
+        ["--size", "512", "--preprocess", "full", "--still",
+         "--expression_scale", "1.1", "--pose_style", "45",
+         "--enhancer", "gfpgan"],
+        ["--size", "512", "--preprocess", "full", "--still",
+         "--expression_scale", "1.1", "--pose_style", "45"],
+        ["--size", "256", "--preprocess", "crop",
+         "--expression_scale", "1.0", "--pose_style", "45"],
     ]
-    run = subprocess.run(cmd, cwd=SADTALKER_DIR, capture_output=True, text=True)
-    videos = sorted(glob.glob(os.path.join(result_dir, "**", "*.mp4"), recursive=True),
-                    key=os.path.getmtime)
-    if run.returncode != 0 or not videos:
+    run, videos = None, []
+    for extra in attempts:
+        shutil.rmtree(result_dir, ignore_errors=True)  # start clean every time
+        cmd = [
+            "python", "inference.py",
+            "--driven_audio", os.path.abspath(voice_over),
+            "--source_image", os.path.abspath(photo),
+            "--result_dir", result_dir,
+            "--batch_size", "2",
+        ] + extra
+        run = subprocess.run(cmd, cwd=SADTALKER_DIR, capture_output=True, text=True)
+        videos = sorted(glob.glob(os.path.join(result_dir, "**", "*.mp4"), recursive=True),
+                        key=os.path.getmtime)
+        if run.returncode == 0 and videos:
+            break  # this attempt worked, no need to try simpler settings
+    if run is None or run.returncode != 0 or not videos:
         tail = (run.stdout + run.stderr).strip().splitlines()[-5:]
         raise gr.Error(
             "Talking video failed - maybe no clear face was found in the photo. "
