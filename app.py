@@ -1,3 +1,4 @@
+import subprocess
 import gradio as gr
 import torch
 from TTS.api import TTS
@@ -6,8 +7,8 @@ from TTS.api import TTS
 device = "cuda" if torch.cuda.is_available() else "cpu"
 tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
 
-def clone_voice(voice_file, script, language, speed):
-    # Settings tuned for a more natural, expressive voice
+def clone_voice(voice_file, script, language, speed, image):
+    # Make the voice-over in the cloned voice
     out = "output.wav"
     tts.tts_to_file(
         text=script,
@@ -21,18 +22,33 @@ def clone_voice(voice_file, script, language, speed):
         repetition_penalty=5.0,
         split_sentences=True,
     )
-    return out
+    # If an image is given, make an MP4 video with the voice-over
+    video = None
+    if image:
+        video = "output.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-loop", "1", "-i", image, "-i", out,
+            "-c:v", "libx264", "-tune", "stillimage", "-c:a", "aac",
+            "-pix_fmt", "yuv420p",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-shortest", video,
+        ], check=True)
+    return out, video
 
 app = gr.Interface(
     fn=clone_voice,
     inputs=[
-        gr.Audio(type="filepath", label="Your voice sample (20-30 seconds, quiet room)"),
+        gr.Audio(type="filepath", label="Your voice sample (20-30 seconds)"),
         gr.Textbox(lines=8, label="Script"),
         gr.Dropdown(["en", "hi"], value="hi", label="Language"),
         gr.Slider(0.8, 1.2, value=1.0, step=0.05, label="Speed"),
+        gr.Image(type="filepath", label="Image for video (optional)"),
     ],
-    outputs=gr.Audio(label="Voice-over"),
-    title="Voice Clone",
+    outputs=[
+        gr.Audio(label="Voice-over"),
+        gr.Video(label="Video"),
+    ],
+    title="Voice Clone Video",
     description="Use only your own voice or a voice you have permission to use.",
 )
 
