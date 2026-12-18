@@ -1,3 +1,13 @@
 gradio
 coqui-tts
 openai-whisper
+# Talking photo (SadTalker) needs these extra packages:
+opencv-python-headless
+face-alignment
+yacs
+pydub
+imageio
+imageio-ffmpeg
+kornia
+scikit-image
+safetensors
