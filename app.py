@@ -7,7 +7,13 @@ from TTS.api import TTS
 device = "cuda" if torch.cuda.is_available() else "cpu"
 tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
 
-def clone_voice(voice_file, script, language, speed, image):
+def clone_voice(voice_file, script, language, speed, image, consent):
+    # Stop if the user did not confirm permission
+    if not consent:
+        raise gr.Error("Please confirm that this is your own voice and photo, or that you have permission.")
+    if not voice_file or not script:
+        raise gr.Error("Please give a voice sample and a script.")
+
     # Make the voice-over in the cloned voice
     out = "output.wav"
     tts.tts_to_file(
@@ -43,13 +49,14 @@ app = gr.Interface(
         gr.Dropdown(["en", "hi"], value="hi", label="Language"),
         gr.Slider(0.8, 1.2, value=1.0, step=0.05, label="Speed"),
         gr.Image(type="filepath", label="Image for video (optional)"),
+        gr.Checkbox(label="I confirm this is my own voice and photo, or I have permission to use them"),
     ],
     outputs=[
         gr.Audio(label="Voice-over"),
         gr.Video(label="Video"),
     ],
     title="Voice Clone Video",
-    description="Use only your own voice or a voice you have permission to use.",
+    description="Use only your own voice and photo, or ones you have permission to use.",
 )
 
 app.launch(share=True)
