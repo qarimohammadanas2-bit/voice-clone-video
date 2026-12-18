@@ -16,11 +16,48 @@ tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
 SADTALKER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SadTalker")
 
 
+_face_detector = None  # loaded once, only if needed (see fix_photo)
+
+
+def _find_face_rotation(img):
+    """Return the rotation (0/90/180/270) where a face is found, else None.
+
+    Some photos are sideways or upside down in their pixels with no camera
+    rotation tag, so the tag alone cannot fix them. SadTalker already
+    installs face-alignment, so we use it to test each rotation. Any
+    problem here just returns None and the photo is used as-is.
+    """
+    global _face_detector
+    try:
+        import numpy as np
+        import face_alignment
+
+        if _face_detector is None:
+            landmarks_type = getattr(face_alignment.LandmarksType, "TWO_D", None) \
+                or face_alignment.LandmarksType._2D
+            _face_detector = face_alignment.FaceAlignment(
+                landmarks_type, flip_input=False, device=device)
+        small = img.copy()
+        small.thumbnail((640, 640))  # small copy = faster checking
+        for angle in (0, 90, 180, 270):
+            turned = small.rotate(angle, expand=True) if angle else small
+            get = getattr(_face_detector, "get_landmarks_from_image", None) \
+                or _face_detector.get_landmarks
+            if get(np.array(turned)):
+                return angle
+    except Exception:
+        return None
+    return None
+
+
 def fix_photo(photo):
     """Rotate the photo the right way up (phone photos are often sideways).
 
-    Saves a corrected copy and returns its path. SadTalker then always
-    sees an upright face.
+    First applies the camera rotation tag. If the pixels themselves are
+    sideways/upside down (no tag), a face check tries each rotation.
+    Saves a corrected copy and returns its path, so SadTalker always
+    sees an upright face. The Gradio preview may still look rotated -
+    that preview shows the original upload, not this corrected copy.
     """
     from PIL import Image, ImageOps  # Pillow comes with Gradio
 
@@ -30,6 +67,9 @@ def fix_photo(photo):
         img = img.convert("RGB")
     except Exception:
         raise gr.Error("Could not read that photo. Please upload a JPG or PNG photo.")
+    angle = _find_face_rotation(img)
+    if angle:
+        img = img.rotate(angle, expand=True)
     fixed = os.path.abspath("corrected_photo.jpg")
     img.save(fixed, quality=95)
     return fixed

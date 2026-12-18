@@ -11,3 +11,7 @@ imageio-ffmpeg
 kornia
 scikit-image
 safetensors
+# NOTE: do not pin numpy<2 here. Current opencv-python-headless needs
+# numpy>=2 and coqui-tts works with numpy 2. SadTalker's old numpy
+# names (np.VisibleDeprecationWarning etc.) are patched by a cell in
+# voice_clone_colab.ipynb instead.
